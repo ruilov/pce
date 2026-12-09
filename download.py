@@ -13,7 +13,10 @@ API docs: https://apps.bea.gov/api/_pdf/bea_web_service_api_user_guide.pdf
 
 from __future__ import annotations
 
+import argparse
 import csv
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 import os
 import time
 from pathlib import Path
@@ -35,6 +38,7 @@ REQUEST_TIMEOUT_SECONDS = 120
 MAX_REQUEST_ATTEMPTS = 6
 BASE_BACKOFF_SECONDS = 2.0
 MAX_BACKOFF_SECONDS = 90.0
+FULL_TABLE_PAUSE_SECONDS = 65
 
 
 def load_api_key(key_file: Path) -> str:
@@ -58,9 +62,6 @@ def load_api_key(key_file: Path) -> str:
     if not file_key:
         raise RuntimeError(f"BEA API key file is empty: {key_file}")
     return file_key
-
-
-API_KEY = load_api_key(API_KEY_FILE)
 
 
 def extract_error(j: Dict[str, Any]) -> Dict[str, Any] | None:
@@ -167,9 +168,14 @@ def flatten_metadata_rows(j: Dict[str, Any], dataset_name: str) -> List[Dict[str
     return out
 
 
-def fetch_table(table_name: str) -> List[Dict[str, Any]]:
+def api_error_label(error: Dict[str, Any]) -> str:
+    code = str(error.get("APIErrorCode", ""))
+    return f"BEA API error {code}" if code.isascii() and code.isdecimal() and len(code) <= 4 else "BEA API error"
+
+
+def fetch_table(table_name: str, api_key: str) -> List[Dict[str, Any]]:
     params = {
-        "UserID": API_KEY,
+        "UserID": api_key,
         "method": "GetData",
         "DataSetName": DATASET,
         "TableName": table_name,
@@ -182,9 +188,7 @@ def fetch_table(table_name: str) -> List[Dict[str, Any]]:
 
     err = extract_error(j)
     if err:
-        code = err.get("APIErrorCode")
-        desc = err.get("APIErrorDescription")
-        raise RuntimeError(f"BEA API error {code}: {desc}")
+        raise RuntimeError(f"{table_name}: {api_error_label(err)}")
 
     return extract_rows(j)
 
@@ -194,72 +198,47 @@ def retry_delay_seconds(response: requests.Response | None, attempt: int) -> flo
         retry_after = response.headers.get("Retry-After")
         if retry_after:
             try:
-                value = float(str(retry_after).strip())
-                if value > 0:
-                    return min(MAX_BACKOFF_SECONDS, value)
-            except Exception:
-                pass
+                return max(0, int(retry_after))
+            except ValueError:
+                try:
+                    retry_at = parsedate_to_datetime(retry_after)
+                    if retry_at.tzinfo is not None:
+                        return max(0, (retry_at - datetime.now(timezone.utc)).total_seconds())
+                except (TypeError, ValueError, OverflowError):
+                    pass
+        if response.status_code == 429:
+            return FULL_TABLE_PAUSE_SECONDS
     return min(MAX_BACKOFF_SECONDS, BASE_BACKOFF_SECONDS * (2 ** (attempt - 1)))
 
 
-def build_request_url(params: Dict[str, Any]) -> str:
-    try:
-        req = requests.Request("GET", ENDPOINT, params=params)
-        prepared = req.prepare()
-        return prepared.url or ENDPOINT
-    except Exception:
-        return ENDPOINT
-
-
 def request_json_with_backoff(params: Dict[str, Any], label: str) -> Dict[str, Any]:
-    last_error: Exception | None = None
-    request_url = build_request_url(params)
     for attempt in range(1, MAX_REQUEST_ATTEMPTS + 1):
+        resp = None
         try:
             resp = requests.get(ENDPOINT, params=params, timeout=REQUEST_TIMEOUT_SECONDS)
         except requests.RequestException as exc:
-            last_error = exc
-            if attempt >= MAX_REQUEST_ATTEMPTS:
-                break
-            sleep_for = retry_delay_seconds(None, attempt)
-            print(
-                f"  {label}: request error ({exc}); retrying in {sleep_for:.1f}s "
-                f"[attempt {attempt}/{MAX_REQUEST_ATTEMPTS}] | URL: {request_url}",
-                flush=True,
-            )
-            time.sleep(sleep_for)
-            continue
+            reason = type(exc).__name__
+        else:
+            reason = f"HTTP {resp.status_code}"
+            if 200 <= resp.status_code < 300:
+                try:
+                    payload = resp.json()
+                except ValueError:
+                    raise RuntimeError(f"{label}: invalid JSON response") from None
+                if not isinstance(payload, dict):
+                    raise RuntimeError(f"{label}: expected a JSON object")
+                return payload
+            if resp.status_code != 429 and resp.status_code < 500:
+                raise RuntimeError(f"{label}: {reason}")
 
-        if resp.status_code == 429 or 500 <= resp.status_code <= 599:
-            last_error = requests.HTTPError(
-                f"{resp.status_code} {resp.reason}",
-                response=resp,
-            )
-            if attempt >= MAX_REQUEST_ATTEMPTS:
-                break
-            sleep_for = retry_delay_seconds(resp, attempt)
-            print(
-                f"  {label}: HTTP {resp.status_code}; retrying in {sleep_for:.1f}s "
-                f"[attempt {attempt}/{MAX_REQUEST_ATTEMPTS}] | URL: {resp.url or request_url}",
-                flush=True,
-            )
-            time.sleep(sleep_for)
-            continue
-
-        try:
-            resp.raise_for_status()
-        except requests.HTTPError as exc:
-            raise RuntimeError(f"{label}: {exc}; URL: {resp.url or request_url}") from exc
-
-        return resp.json()
-
-    raise RuntimeError(
-        f"{label}: exhausted retries after {MAX_REQUEST_ATTEMPTS} attempts; "
-        f"last error: {last_error}; URL: {request_url}"
-    )
+        if attempt == MAX_REQUEST_ATTEMPTS:
+            raise RuntimeError(f"{label}: {reason} after {attempt} attempts")
+        delay = retry_delay_seconds(resp, attempt)
+        print(f"  {label}: {reason}; retrying in {delay:.1f}s [attempt {attempt}/{MAX_REQUEST_ATTEMPTS}]", flush=True)
+        time.sleep(delay)
 
 
-def fetch_niunderlyingdetail_metadata() -> List[Dict[str, Any]]:
+def fetch_niunderlyingdetail_metadata(api_key: str) -> List[Dict[str, Any]]:
     variants = [
         {"datasetname": METADATA_DATASET, "dataset": DATASET},
         {"DataSetName": METADATA_DATASET, "Dataset": DATASET},
@@ -268,7 +247,7 @@ def fetch_niunderlyingdetail_metadata() -> List[Dict[str, Any]]:
 
     for extra_params in variants:
         params = {
-            "UserID": API_KEY,
+            "UserID": api_key,
             "method": "GetData",
             "ResultFormat": "JSON",
             **extra_params,
@@ -279,9 +258,7 @@ def fetch_niunderlyingdetail_metadata() -> List[Dict[str, Any]]:
 
             err = extract_error(j)
             if err:
-                code = err.get("APIErrorCode")
-                desc = err.get("APIErrorDescription")
-                errors.append(f"{extra_params}: BEA API error {code}: {desc}")
+                errors.append(f"{extra_params}: {api_error_label(err)}")
                 continue
 
             rows = flatten_metadata_rows(j, DATASET)
@@ -296,13 +273,8 @@ def fetch_niunderlyingdetail_metadata() -> List[Dict[str, Any]]:
             except Exception:
                 pass
 
-            beaapi = (j or {}).get("BEAAPI") or {}
-            bea_keys = ",".join(sorted(beaapi.keys())) if isinstance(beaapi, dict) else "N/A"
-            errors.append(
-                f"{extra_params}: request succeeded but no parseable metadata rows "
-                f"(BEAAPI keys: {bea_keys})"
-            )
-        except Exception as exc:
+            errors.append(f"{extra_params}: response contained no metadata rows")
+        except RuntimeError as exc:
             errors.append(f"{extra_params}: {exc}")
 
     joined = "\n  - ".join(errors)
@@ -340,7 +312,7 @@ def write_csv(rows: List[Dict[str, Any]], out_path: Path) -> None:
     fieldnames = [k for k in preferred_order if k in keys] + sorted([k for k in keys if k not in preferred_order])
 
     with out_path.open("w", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=fieldnames, extrasaction="ignore")
+        w = csv.DictWriter(f, fieldnames=fieldnames, extrasaction="ignore", lineterminator="\n")
         w.writeheader()
         for row in rows:
             w.writerow(row)
@@ -513,21 +485,24 @@ def build_hierarchy_rows(
 
 
 def main() -> int:
-    out_dir = Path(".").resolve()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output-dir", type=Path, default=Path.cwd())
+    out_dir = parser.parse_args().output_dir.resolve()
     metadata_path = out_dir / f"{DATASET}_{METADATA_DATASET}.csv"
     if RETRIEVE_API_DATA:
+        api_key = load_api_key(API_KEY_FILE)
         for t in TABLES:
             print(f"Fetching {DATASET} {t} (Frequency={FREQUENCY}, Year={YEAR}) ...", flush=True)
-            rows = fetch_table(t)
+            rows = fetch_table(t, api_key)
             out_path = out_dir / f"{DATASET}_{t}_freq-{FREQUENCY}_year-{YEAR}.csv"
             print(f"  -> {len(rows):,} rows; writing {out_path.name}", flush=True)
             write_csv(rows, out_path)
 
-            # Be polite to the API
-            time.sleep(2.5)
+            # Leave a full BEA rate-limit window between large responses.
+            time.sleep(FULL_TABLE_PAUSE_SECONDS)
 
         print(f"Fetching {METADATA_DATASET} for dataset={DATASET} ...", flush=True)
-        metadata_rows = fetch_niunderlyingdetail_metadata()
+        metadata_rows = fetch_niunderlyingdetail_metadata(api_key)
         print(f"  -> {len(metadata_rows):,} rows; writing {metadata_path.name}", flush=True)
         write_csv(metadata_rows, metadata_path)
     else:

@@ -1,0 +1,197 @@
+name: Refresh BEA data
+
+on:
+  workflow_dispatch:
+    inputs:
+      month:
+        description: 'Reporting month (YYYY-MM). Blank selects the newest due release.'
+        type: string
+      dry_run:
+        description: 'Validate without committing or deploying'
+        type: boolean
+        default: true
+      force:
+        description: 'Download again to check for revisions to the current month'
+        type: boolean
+        default: false
+  schedule:
+    - cron: '23 15 * * 1' # Weekly calendar and missed-release check.
+    # BEGIN BEA RELEASE DATES
+    - cron: '45 13 23 12 *'
+    - cron: '45 13 24 12 *'
+    - cron: '45 13 28 1 *'
+    - cron: '45 13 29 1 *'
+    - cron: '45 13 25 2 *'
+    - cron: '45 13 26 2 *'
+    - cron: '45 12 31 3 *'
+    - cron: '45 12 1 4 *'
+    - cron: '45 12 29 4 *'
+    - cron: '45 12 30 4 *'
+    - cron: '45 12 27 5 *'
+    - cron: '45 12 28 5 *'
+    - cron: '45 12 25 6 *'
+    - cron: '45 12 26 6 *'
+    - cron: '45 12 29 7 *'
+    - cron: '45 12 30 7 *'
+    - cron: '45 12 25 8 *'
+    - cron: '45 12 26 8 *'
+    - cron: '45 12 30 9 *'
+    - cron: '45 12 1 10 *'
+    - cron: '45 12 28 10 *'
+    - cron: '45 12 29 10 *'
+    - cron: '45 13 24 11 *'
+    - cron: '45 13 25 11 *'
+    - cron: '45 13 22 12 *'
+    # END BEA RELEASE DATES
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pce-bea-refresh
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: github.ref == 'refs/heads/master' && (github.event_name == 'workflow_dispatch' || vars.PCE_AUTO_REFRESH == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    outputs:
+      changes: ${{ steps.refresh.outputs.changes }}
+      verify_only: ${{ steps.refresh.outputs.verify_only }}
+      source_sha: ${{ steps.refresh.outputs.source_sha }}
+      calendar_changed: ${{ steps.target.outputs.audit_failed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: master
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - name: Select the reporting month
+        id: target
+        env:
+          TRIGGER: ${{ github.event.schedule || 'manual' }}
+          REPORTING_MONTH: ${{ inputs.month }}
+        run: python3 scripts/bea_release_schedule.py select --trigger "$TRIGGER" --month "$REPORTING_MONTH"
+      - uses: actions/setup-node@v4
+        if: steps.target.outputs.month != ''
+        with:
+          node-version: '24'
+      - name: Check coverage and prepare data
+        if: steps.target.outputs.month != ''
+        id: refresh
+        env:
+          BEA_API_KEY: ${{ secrets.BEA_API_KEY }}
+          REPORTING_MONTH: ${{ steps.target.outputs.month }}
+          FORCE_REFRESH: ${{ inputs.force }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        shell: bash
+        run: |
+          python3 scripts/build_site.py
+          current=$(jq -r .latestMonth dist/release.json)
+          printf 'source_sha=%s\n' "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          if [[ "$REPORTING_MONTH" < "$current" && "$FORCE_REFRESH" == true ]]; then
+            echo "A forced refresh must target the current or a later reporting month." >&2
+            exit 1
+          fi
+          if [[ "$REPORTING_MONTH" < "$current" || ( "$REPORTING_MONTH" == "$current" && "$FORCE_REFRESH" != true ) ]]; then
+            echo "Reporting month $REPORTING_MONTH is already in Git."
+            if [[ "$DRY_RUN" != true ]]; then echo 'verify_only=true' >> "$GITHUB_OUTPUT"; fi
+            exit 0
+          fi
+          test -n "$BEA_API_KEY" || { echo 'BEA_API_KEY is missing.' >&2; exit 1; }
+          python3 -m pip install -r requirements-refresh.txt
+          python3 scripts/test_refresh.py
+          python3 -u download.py --output-dir "$RUNNER_TEMP/verified-bea"
+          python3 scripts/validate_refresh.py "$RUNNER_TEMP/verified-bea" "$REPORTING_MONTH"
+          python3 scripts/build_site.py --data-dir "$RUNNER_TEMP/verified-bea"
+          node scripts/check_site.cjs "$RUNNER_TEMP/verified-bea"
+          changed=false
+          for file in "$RUNNER_TEMP/verified-bea"/*.csv; do
+            if ! cmp -s "$file" "${file##*/}"; then changed=true; fi
+          done
+          if [[ "$DRY_RUN" != true ]]; then
+            echo "changes=$changed" >> "$GITHUB_OUTPUT"
+            if [[ "$changed" == false ]]; then echo 'verify_only=true' >> "$GITHUB_OUTPUT"; fi
+          fi
+      - uses: actions/upload-artifact@v4
+        if: steps.refresh.outputs.changes == 'true'
+        with:
+          name: validated-bea-csvs
+          path: ${{ runner.temp }}/verified-bea/*.csv
+          if-no-files-found: error
+          retention-days: 2
+
+  publish:
+    needs: prepare
+    if: needs.prepare.outputs.changes == 'true'
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: master
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - uses: actions/download-artifact@v4
+        with:
+          name: validated-bea-csvs
+          path: ${{ runner.temp }}/verified-bea
+      - name: Commit only the validated tables
+        env:
+          VALIDATED_SHA: ${{ needs.prepare.outputs.source_sha }}
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$VALIDATED_SHA" || {
+            echo 'master changed after validation. Rerun on the latest revision.' >&2; exit 1;
+          }
+          for file in NIUnderlyingDetail_{U20404_freq-M_year-ALL,U20405_freq-M_year-ALL,APIDatasetMetaData,hierarchy}.csv; do
+            cp "$RUNNER_TEMP/verified-bea/$file" "$file"
+            git add -- "$file"
+          done
+          python3 scripts/build_site.py
+          month=$(jq -r .latestMonth dist/release.json)
+          git diff --cached --check
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -m "Update BEA PCE data through $month"
+          git push origin HEAD:refs/heads/master
+      - name: Verify Cloudflare published the approved data
+        env:
+          PUBLIC_ORIGIN: ${{ vars.PCE_PUBLIC_ORIGIN }}
+          CLOUDFLARE_DEPLOY_HOOK: ${{ secrets.CLOUDFLARE_DEPLOY_HOOK }}
+        run: python3 scripts/verify_deploy.py "$PUBLIC_ORIGIN"
+
+  verify-only:
+    needs: prepare
+    if: needs.prepare.outputs.verify_only == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: master
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - name: Check the current release without another download
+        env:
+          PUBLIC_ORIGIN: ${{ vars.PCE_PUBLIC_ORIGIN }}
+          CLOUDFLARE_DEPLOY_HOOK: ${{ secrets.CLOUDFLARE_DEPLOY_HOOK }}
+        run: |
+          python3 scripts/build_site.py
+          python3 scripts/verify_deploy.py "$PUBLIC_ORIGIN"
+
+  calendar-audit:
+    needs: prepare
+    if: needs.prepare.outputs.calendar_changed == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo 'BEA release dates changed or the calendar expired. Regenerate the release schedule.' >&2
+          exit 1

@@ -1,0 +1,5 @@
+/bea_api_key.txt
+/dist/
+/node_modules/
+/.wrangler/
+__pycache__/

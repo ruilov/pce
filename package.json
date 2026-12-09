@@ -1,0 +1,9 @@
+{
+  "name": "pce-explorer",
+  "private": true,
+  "scripts": {
+    "build": "python3 scripts/build_site.py",
+    "check": "node scripts/check_site.cjs"
+  },
+  "devDependencies": { "wrangler": "4.124.0" }
+}

@@ -4,6 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>PCE Inflation Explorer</title>
+  <meta name="pce-data-directory" id="pce-data-directory" content="./">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
@@ -718,7 +719,7 @@
   <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
   <script>
     const DATA_LOAD_CONFIG = {
-      // Keep these relative for same-origin loading via local HTTP server.
+      // Logical file names also identify datasets in exported snapshots.
       PRICE_CSV_PATH: "./NIUnderlyingDetail_U20404_freq-M_year-ALL.csv",
       NOMINAL_CSV_PATH: "./NIUnderlyingDetail_U20405_freq-M_year-ALL.csv",
       HIERARCHY_CSV_PATH: "./NIUnderlyingDetail_hierarchy.csv",
@@ -727,6 +728,8 @@
       // When memory cache is off, force fresh network fetches.
       FETCH_CACHE_MODE_WHEN_OFF: "no-store",
     };
+
+    const DATA_DIRECTORY = document.getElementById("pce-data-directory").content;
 
     const METRICS = {
       contrib_pp: { label: "Contribution" },
@@ -6650,18 +6653,19 @@
       }
 
       try {
-        const priceUrl = toAbsoluteUrl(DATA_LOAD_CONFIG.PRICE_CSV_PATH);
-        const nominalUrl = toAbsoluteUrl(DATA_LOAD_CONFIG.NOMINAL_CSV_PATH);
-        const hierarchyUrl = toAbsoluteUrl(DATA_LOAD_CONFIG.HIERARCHY_CSV_PATH);
+        const dataBase = toAbsoluteUrl(DATA_DIRECTORY);
+        const priceUrl = new URL(DATA_LOAD_CONFIG.PRICE_CSV_PATH, dataBase).href;
+        const nominalUrl = new URL(DATA_LOAD_CONFIG.NOMINAL_CSV_PATH, dataBase).href;
+        const hierarchyUrl = new URL(DATA_LOAD_CONFIG.HIERARCHY_CSV_PATH, dataBase).href;
         const useMemoryCache = DATA_LOAD_CONFIG.ENABLE_IN_MEMORY_CACHE;
-        const fetchCacheMode = useMemoryCache ? undefined : DATA_LOAD_CONFIG.FETCH_CACHE_MODE_WHEN_OFF;
+        const fetchCacheMode = DATA_DIRECTORY === "./" && !useMemoryCache
+          ? DATA_LOAD_CONFIG.FETCH_CACHE_MODE_WHEN_OFF : undefined;
 
-        setStatus("Loading price data...");
-        const priceBySeries = await loadSeriesByCodeCsv(priceUrl, { useMemoryCache, fetchCacheMode });
-        setStatus("Loading nominal data...");
-        const nominalBySeries = await loadSeriesByCodeCsv(nominalUrl, { useMemoryCache, fetchCacheMode });
-        setStatus("Loading hierarchy...");
-        const hierarchyRows = await loadCsv(hierarchyUrl, { useMemoryCache, fetchCacheMode });
+        const [priceBySeries, nominalBySeries, hierarchyRows] = await Promise.all([
+          loadSeriesByCodeCsv(priceUrl, { useMemoryCache, fetchCacheMode }),
+          loadSeriesByCodeCsv(nominalUrl, { useMemoryCache, fetchCacheMode }),
+          loadCsv(hierarchyUrl, { useMemoryCache, fetchCacheMode }),
+        ]);
 
         if (!hierarchyRows.length) {
           throw new Error(`Hierarchy file has no rows: ${hierarchyUrl}`);
@@ -6755,6 +6759,8 @@
         setStatus(`Loaded ${model.metaByLine.size} components.`);
       } catch (e) {
         setError(e && e.message ? e.message : e);
+        outEl.innerHTML = '<p role="alert">Could not load the PCE data. <button type="button" id="reloadData">Reload the page</button></p>';
+        document.getElementById("reloadData").addEventListener("click", () => window.location.reload());
         setStatus("Error");
       }
     }
