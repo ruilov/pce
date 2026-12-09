@@ -1,6 +1,6 @@
 # Cloudflare migration and BEA data updates
 
-**Status:** The static build and refresh workflow are implemented locally. The current GitHub Pages root and `/pce/index.htm` both serve the explorer. The proposed Cloudflare destination is `https://pce-explorer.cloud2718.workers.dev/`, on the same account as F1. Confirm the Worker name in Cloudflare before creating it. A custom domain can be added later. [Current public site](https://ruilov.github.io/pce/)
+**Status:** The initial site is deployed to [Cloudflare](https://pce-explorer.cloud2718.workers.dev/) through Wrangler. [GitHub Pages](https://ruilov.github.io/pce/) continues to serve the verified `pages-fallback` commit `5be2729`. Workers Builds still needs the GitHub connection before scheduled releases can go live automatically. A custom domain can be added later.
 
 ## Recommendation
 

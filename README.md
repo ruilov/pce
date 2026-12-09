@@ -2,7 +2,7 @@
 
 The explorer breaks down U.S. personal consumption expenditures (PCE) inflation by component using monthly data from the Bureau of Economic Analysis (BEA). It supports headline and core PCE, expenditure weights, comparisons between periods, and custom groupings of components.
 
-The site is currently hosted on [GitHub Pages](https://ruilov.github.io/pce/). The [Cloudflare migration plan](docs/cloudflare-migration.md) covers the proposed move and automated data refreshes.
+The explorer is available on [Cloudflare](https://pce-explorer.cloud2718.workers.dev/) and [GitHub Pages](https://ruilov.github.io/pce/) during the migration. The [Cloudflare runbook](docs/cloudflare-migration.md) tracks the remaining cutover and automated refresh setup.
 
 ## Run locally
 

@@ -13,7 +13,8 @@ from urllib.request import Request, urlopen
 
 
 def fetch(url):
-    with urlopen(Request(url, headers={"Cache-Control": "no-cache"}), timeout=20) as response:
+    headers = {"Cache-Control": "no-cache", "User-Agent": "PCE-Explorer-Deployment-Check/1.0"}
+    with urlopen(Request(url, headers=headers), timeout=20) as response:
         return response.read()
 
 
