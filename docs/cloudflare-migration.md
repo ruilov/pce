@@ -25,7 +25,7 @@ Record the baseline commit and the latest common month before publishing. The pr
 | --- | --- |
 | `scripts/build_site.py` | Build the public site from the checked-in CSVs with Python's standard library. Project the two monthly files to `SeriesCode`, `TimePeriod`, and `DataValue`, using CSV quoting and preserving row order. Copy the hierarchy, preset, and methodology. Fail on missing inputs, empty output, unexpected files, or any asset above 25 MiB. |
 | `index.htm`, `methodology.html` | Keep `index.htm` as the source and generate `dist/index.html`. Give the app a build-supplied data directory with the existing repository root as its local default. Keep the three logical CSV names in the snapshot fingerprint so deployment paths do not alter it. Point the built methodology backlink at the site root. Show a visible reload message if the built page cannot load its data. |
-| `wrangler.jsonc` | Uses `pce-explorer`, `./dist`, and the compatibility date supported by the pinned local runtime. Missing assets return 404. |
+| `wrangler.jsonc` | Builds and checks the site before deploying `./dist` to `pce-explorer`. Uses the pinned runtime's compatibility date. Missing assets return 404. |
 | `package.json`, `package-lock.json` | Pin Wrangler 4.124.0, matching F1's working version. Add `npm run build` and `npm run check` as the shared entry points. |
 | `.gitignore` | Exclude `dist/`, `node_modules/`, `.wrangler/`, and `bea_api_key.txt`. |
 
@@ -35,8 +35,6 @@ Use these commands to verify the site locally.
 
 ```sh
 npm ci
-npm run build
-npm run check
 npm exec -- wrangler deploy --dry-run
 npm exec -- wrangler dev
 ```
@@ -51,15 +49,15 @@ If Pages already publishes from an isolated source, keep it there until cutover.
 
 ### 3. Connect Cloudflare and verify the first release
 
-Merge the verified build changes into `master`. In the same Cloudflare account as F1, open **Workers & Pages → Create application → Import a repository**. If `ruilov/pce` is absent, grant the existing Cloudflare GitHub app access to that repository in GitHub, then return to the setup. Use these Workers Builds settings. [Cloudflare GitHub integration](https://developers.cloudflare.com/workers/ci-cd/builds/git-integration/github-integration/) · [Workers Builds configuration](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/)
+Merge the verified build changes into `master`. In the same Cloudflare account as F1, open **Workers & Pages → `pce-explorer` → Settings → Builds → Connect** on the existing Worker that serves `pce-explorer.cloud2718.workers.dev`. If `ruilov/pce` is absent, add it to the Cloudflare GitHub app's existing repository selection. A connection to the separate `pce` Pages project builds `pce-erj.pages.dev` and does not deploy this Worker. Use these Workers Builds settings. [Cloudflare GitHub integration](https://developers.cloudflare.com/workers/ci-cd/builds/git-integration/github-integration/) · [Workers Builds configuration](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/)
 
 | Setting | Value |
 | --- | --- |
 | Worker name | `pce-explorer` |
 | Repository and production branch | `ruilov/pce`, `master` |
 | Root directory | Repository root |
-| Build command | `npm run build && npm run check` |
-| Deploy command | `npm exec -- wrangler deploy` |
+| Build command | Leave blank. Wrangler builds and validates the site using `wrangler.jsonc`. |
+| Deploy command | Default `npx wrangler deploy` |
 | Build token | Managed by Workers Builds |
 | Non-production branch builds | Disabled initially, so `pages-fallback` pushes stay on GitHub Pages |
 | Public route | Account `workers.dev` hostname for the initial launch |

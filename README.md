@@ -19,7 +19,7 @@ python3 -m http.server 8000 --bind 127.0.0.1 --directory "$pce_preview_dir"
 
 The checked-in CSVs are enough to run the site. The browser downloads Tabulator and ECharts from a CDN. Copy the files again after editing to preview working changes. Serving a separate directory keeps the local BEA key outside the web root.
 
-To preview the Cloudflare build, run `npm ci`, `npm run build`, and `npm run check` from the repository root. Then run `npm exec -- wrangler dev` and open the local URL Wrangler prints. The build only needs the checked-in data and the Python standard library.
+To preview the Cloudflare build, run `npm ci` and then `npm exec -- wrangler dev` from the repository root. Wrangler runs the build and checks before serving the site. Open the local URL it prints. The build only needs the checked-in data and the Python standard library.
 
 ## Project files
 
