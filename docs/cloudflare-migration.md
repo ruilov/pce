@@ -1,6 +1,6 @@
 # Cloudflare migration and BEA data updates
 
-**Status:** The initial site is deployed to [Cloudflare](https://pce-explorer.cloud2718.workers.dev/) through Wrangler. [GitHub Pages](https://ruilov.github.io/pce/) continues to serve the verified `pages-fallback` commit `5be2729`. Workers Builds still needs the GitHub connection before scheduled releases can go live automatically. A custom domain can be added later.
+The production [Cloudflare Worker](https://pce-explorer.cloud2718.workers.dev/) is connected to `ruilov/pce` on `master` through Workers Builds. [GitHub Pages](https://ruilov.github.io/pce/) serves the verified `pages-fallback` commit `5be2729` until the first scheduled data release succeeds on Cloudflare.
 
 ## Recommendation
 
@@ -58,11 +58,11 @@ Merge the verified build changes into `master`. In the same Cloudflare account a
 | Root directory | Repository root |
 | Build command | Leave blank. Wrangler builds and validates the site using `wrangler.jsonc`. |
 | Deploy command | Default `npx wrangler deploy` |
-| Build token | Managed by Workers Builds |
+| Build token | Existing `pce build token` |
 | Non-production branch builds | Disabled initially, so `pages-fallback` pushes stay on GitHub Pages |
 | Public route | Account `workers.dev` hostname for the initial launch |
 
-Wait for the remote build. Verify that the public `/release.json` reports the expected Git SHA and month, all three versioned data URLs return the expected files, and the root and methodology render over HTTPS. Check that the published site serves the compact asset sizes and revalidates the HTML. Repeat the key browser checks on the public URL, confirm the original Pages site still works, and record the Cloudflare version ID and fallback commit. Workers Builds should be the sole production deploy path, as it is for ordinary F1 pushes.
+Push a commit to `master` to trigger the first remote build. Verify that the public `/release.json` reports the expected Git SHA and month, all three versioned data URLs return the expected files, and the root and methodology render over HTTPS. Check that the published site serves the compact asset sizes and revalidates the HTML. Repeat the key browser checks on the public URL, confirm the original Pages site still works, and record the Cloudflare version ID and fallback commit. Workers Builds should be the sole production deploy path, as it is for ordinary F1 pushes.
 
 ## Phase 2. Automate releases
 
